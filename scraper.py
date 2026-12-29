@@ -57,7 +57,7 @@ def build_search_url(
     if condition in ("NEW", "USED"):
         params["condition_v2"] = condition
 
-    return f"{BASE_URL}/search/{quote(keyword)}/?{urlencode(params)}"
+    return f"{BASE_URL}/search/{quote(keyword)}?{urlencode(params)}"
 
 
 def clean_url(href: str):
@@ -76,7 +76,7 @@ def is_junk_title(text: str) -> bool:
     if re.fullmatch(r"S?\$\s*[\d,.]+", t):
         return True
 
-    if re.search(r"\b(ago|min|hr|hour|day|month|year)s?\b", low) and len(t) < 10:
+    if re.search(r"\b(ago|min|hr|hour|day|month|year)s?\b", low) and len(t) < 18:
         return True
 
     if len(re.findall(r"[a-z0-9]", low)) < 3:
@@ -162,19 +162,15 @@ def fetch_listings_sync(
 
         seen_ids.add(listing_id)
 
-        leaf_texts = [t.strip() for t in card.find_all(string=True) if t.strip()]
-
-        leaf_lower = {t.lower() for t in leaf_texts}
-
         # skip spotlight, bumped, promoted listings
+        leaf_texts = [t.strip() for t in card.find_all(string=True) if t.strip()]
+        leaf_lower = {t.lower() for t in leaf_texts}
         if leaf_lower & SKIP_BADGES:
             continue
 
         link_tag = card.select_one('a[href*="/p/"]')
-
         if not link_tag or not link_tag.get("href"):
             continue
-
         listing_url = clean_url(link_tag["href"])
         slug_text = extract_slug_title(listing_url)
         price = parse_price(leaf_texts)
@@ -189,7 +185,6 @@ def fetch_listings_sync(
             txt = p.get_text(" ", strip=True)
             if is_junk_title(txt):
                 continue
-
             title = txt
             break
 
@@ -239,10 +234,30 @@ def fetch_listings_sync(
     return results, False
 
 
+def display_item(item: dict) -> None:
+    print(f"item : {item['title']}")
+    print(f"price: {item['price']}")
+    print(f"url  : {item['url']}")
+    print()
+
+
 def main():
     search = input("input search: ")
+    min_price = input("minimum price (or empty): ").strip("$")
+    min_price = float(min_price) if min_price else None
+    max_price = input("maximum price (or empty): ").strip("$")
+    max_price = float(max_price) if max_price else None
+    condition = input("condition [NEW|USED|empty]: ").upper()
 
-    fetch_listings_sync(search, None, None, None)
+    print(
+        f"searching url:\n{build_search_url(search, min_price, max_price, condition)}"
+    )
+
+    listings, _ = fetch_listings_sync(search, min_price, max_price, condition)
+    input("enter to continue")
+
+    for item in listings:
+        display_item(item)
 
 
 if __name__ == "__main__":
