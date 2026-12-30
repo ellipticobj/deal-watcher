@@ -6,7 +6,7 @@ ai used for parts of this :)
 
 ## roadmap
 
-[ ] - scheduled searches
-[ ] - notification system
-[ ] - deal finder (below average price)
-[ ] - local llm for setting searches and filtering out junk
+[ ] - add result filtering using ollama
+[ ] - add saved search system (json with saved searches, db of seen listings)
+[ ] - add a way to find deals (using avg/median price, price tracking)
+[ ] - add notification system

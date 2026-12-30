@@ -1,7 +1,10 @@
 from urllib.parse import quote, urlencode, urljoin, urlsplit, urlunsplit
 from curl_cffi import requests as cffi_requests
 from bs4 import BeautifulSoup
+
 import re
+import json
+
 
 SKIP_BADGES = {"spotlight", "promoted", "bumped"}
 BASE_URL = "https://carousell.sg"
@@ -41,9 +44,9 @@ SKIP_TITLE_TEXTS = CONDITION_WORDS | {
 
 def build_search_url(
     keyword: str,
-    min_price: float | None,
-    max_price: float | None,
-    condition: str | None,
+    min_price: float | None = None,
+    max_price: float | None = None,
+    condition: str | None = None,
 ) -> str:
     """adds filters to a carousell search"""
     params = {"sort_by": "3"}  # 3 = most recent
@@ -57,7 +60,7 @@ def build_search_url(
     if condition in ("NEW", "USED"):
         params["condition_v2"] = condition
 
-    return f"{BASE_URL}/search/{quote(keyword)}?{urlencode(params)}"
+    return f"{BASE_URL}/search/{quote(keyword, safe='')}?{urlencode(params)}"
 
 
 def clean_url(href: str):
@@ -101,7 +104,7 @@ def extract_slug_title(url: str) -> str:
 
 def parse_price(texts: list[str]) -> float | None:
     for text in texts:
-        m = re.search(r"S\$\s*([\d,]+(?:\.\d{1, 2})?)", text)
+        m = re.search(r"S\$\s*([\d,]+(?:\.\d{1,2})?)", text)
 
         if m:
             return float(m.group(1).replace(",", ""))
@@ -118,11 +121,48 @@ def parse_price(texts: list[str]) -> float | None:
     return None
 
 
-def fetch_listings_sync(
+def fetch_description(url: str) -> str:
+    try:
+        resp = cffi_requests.get(url, impersonate="chrome", timeout=30)
+    except Exception as e:
+        print(f"Description fetch failed for {url}: {e}")
+        return ""
+
+    body = resp.text or ""
+    if resp.status_code != 200 or "Just a moment..." in body[:2000]:
+        return ""
+
+    soup = BeautifulSoup(body, "html.parser")
+
+    for script in soup.find_all("script", type="application/ld+json"):
+        raw = script.string or script.get_text() or ""
+
+        if '"description"' not in raw:
+            continue
+        try:
+            data = json.loads(raw)
+        except:
+            continue
+
+        items = data if isinstance(data, list) else [data]
+
+        for i in items:
+            if isinstance(i, dict) and i.get("description"):
+                return re.sub(r"\s+", " ", str(i["description"])).strip()
+
+    for selector in ('meta[name="description"]', 'meta[property="og:description"]'):
+        tag = soup.select_one(selector)
+        if tag and tag.get("content"):
+            return re.sub(r"\s+", " ", tag["content"]).strip()
+
+    return ""
+
+
+def fetch_listings(
     keyword: str,
-    min_price: float | None,
-    max_price: float | None,
-    condition: str | None,
+    min_price: float | None = None,
+    max_price: float | None = None,
+    condition: str | None = None,
 ) -> tuple[list[dict], bool]:
     """scraper. returns: listings, blocked"""
     url = build_search_url(keyword, min_price, max_price, condition)
@@ -217,6 +257,10 @@ def fetch_listings_sync(
             t for t in leaf_texts if t.lower() not in SKIP_TITLE_TEXTS
         ]
 
+        # ----- find description -----
+
+        description = fetch_description(listing_url)
+
         results.append(
             {
                 "id": listing_id,
@@ -226,6 +270,7 @@ def fetch_listings_sync(
                 "url": listing_url,
                 "image_url": image_url,
                 "snippet": " | ".join(clean_snippet_parts[:10]),
+                "description": description,
             }
         )
 
@@ -234,10 +279,11 @@ def fetch_listings_sync(
     return results, False
 
 
-def display_item(item: dict) -> None:
-    print(f"item : {item['title']}")
-    print(f"price: {item['price']}")
-    print(f"url  : {item['url']}")
+def display_listing(item: dict) -> None:
+    print(f"item        : {item['title']}")
+    print(f"price       : {item['price']}")
+    print(f"url         : {item['url']}")
+    print(f"description : {item['description']}")
     print()
 
 
@@ -253,7 +299,7 @@ def main():
         f"searching url:\n{build_search_url(search, min_price, max_price, condition)}"
     )
 
-    listings, _ = fetch_listings_sync(search, min_price, max_price, condition)
+    listings, _ = fetch_listings(search, min_price, max_price, condition)
     input("enter to continue")
 
     for item in listings:
