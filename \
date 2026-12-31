@@ -1,0 +1,107 @@
+import llm
+import scraper
+from ollama import Client
+
+SYSTEM_PROMPT = (
+    "You are a shopping assistant that decides if a Carousell Singapore listing strictly matches the buyer's intent. "
+    "REJECT immediately if it is:\n"
+    "- An older, or slower model than requested.\n"
+    "- An accessory, box/manual or unrelated part individually without the wanted product\n"
+    "- Faulty, broken, spoilt, WTB, rental, or upgrade/repair services\n"
+    "- A misleading bundle/price placeholder.\n"
+    "IF the listing is a multi-model catalog/price list advertising numerous models\n"
+    "- Accept ONLY if the description has the user's requested model for under the requested price"
+    "Give a concise 1-sentence reason"
+)
+
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "match": {"type": "boolean"},
+        "reason": {"type": "string"},
+    },
+    "required": ["match", "reason"],
+}
+
+
+def evaluate_listing(search: dict, listing: dict, client: Client) -> tuple[bool, str]:
+    """
+    search: dict of {search: string, max_price: float, min_price: float}
+    listing: listing from scraper.fetch_listings
+    client: ollama.Client
+
+    returns: allowed listing, reason
+    """
+    price = f"S${listing['price']:.2f}" if listing["price"] is not None else "unknown"
+
+    parts = [
+        f"Search query: {search['search']}",
+        f"max_price: {search['max_price']}",
+        f"min_price: {search['min_price']}",
+        f"listing title: {listing['title']}",
+        f"url slug: {listing.get('slug_text', '')}",
+        f"price: {price}",
+    ]
+
+    if listing["description"]:
+        parts.append(f"description: {listing['description']}")
+    else:
+        parts.append(f"card snippet: {listing['snippet']}")
+
+    print(f"Evaluating listing {listing['title']}")
+
+    response = llm.llm_stream(
+        client,
+        "\n".join(parts),
+        system=SYSTEM_PROMPT,
+        schema=SCHEMA,
+        model="gemma3:270m",  # tweak
+        temperature=0.0,
+        stream_thinking=True,
+        think=False,
+        notify_user=False,
+    )
+
+    return bool(response.get("match", True)), str(response.get("reason", "")).strip()
+
+
+def filter_listings(search: dict, listings: list[dict], client: Client) -> list[dict]:
+    """
+    search: dict {'search': str, 'max_price': float, 'min_price': float}
+    """
+    print("Filtering listings")
+    res = listings
+    for listing in res:
+        listing["matches"][0], listing["matches"][1] = evaluate_listing(
+            search, listing, client
+        )
+
+    return res
+
+
+def main():
+    search = {"search": "ryzen 5 5600x", "max_price": 200.0, "min_price": 80.0}
+    client = llm.start_client()
+
+    print("Initialized ollama client")
+    print("Scraping...")
+
+    listings, blocked = scraper.fetch_listings(
+        search["search"], search["min_price"], search["max_price"]
+    )
+
+    if blocked:
+        print("Blocked")
+        return
+
+    listings = filter_listings(search, listings, client)
+
+    for l in listings:
+        print(f"title   : {l['title']}")
+        print(f"match   : {l['matches'][0]}")
+        print(f"reason  : {l['matches'][1]}")
+        print()
+
+
+if __name__ == "__main__":
+    main()

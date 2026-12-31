@@ -141,7 +141,7 @@ def fetch_description(url: str) -> str:
             continue
         try:
             data = json.loads(raw)
-        except:
+        except json.JSONDecodeError:
             continue
 
         items = data if isinstance(data, list) else [data]
@@ -164,7 +164,26 @@ def fetch_listings(
     max_price: float | None = None,
     condition: str | None = None,
 ) -> tuple[list[dict], bool]:
-    """scraper. returns: listings, blocked"""
+    """
+    keyword: str of search terms
+    min_price: float of min price
+    max_price: float of max price
+
+    returns:
+    listing: {
+        'id': str of listing id,
+        'title': str,
+        'slug_text': str,
+        'price': float of price,
+        'url': str,
+        'image_url': str,
+        'snippet': str of listing snippet,
+        'description': str of listing descripion,
+        'matches': {
+            bool, str of reason
+        }
+    }
+    """
     url = build_search_url(keyword, min_price, max_price, condition)
 
     try:
@@ -271,6 +290,7 @@ def fetch_listings(
                 "image_url": image_url,
                 "snippet": " | ".join(clean_snippet_parts[:10]),
                 "description": description,
+                "matches": [None, ""],
             }
         )
 
@@ -303,7 +323,7 @@ def main():
     input("enter to continue")
 
     for item in listings:
-        display_item(item)
+        display_listing(item)
 
 
 if __name__ == "__main__":

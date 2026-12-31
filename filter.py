@@ -1,17 +1,27 @@
 import llm
 import scraper
+from classes import Search, SmartSearch
 from ollama import Client
 
 SYSTEM_PROMPT = (
-    "You are a shopping assistant that decides if a Carousell Singapore listing strictly matches the buyer's intent. "
-    "REJECT immediately if it is:\n"
-    "- An older, or slower model than requested.\n"
-    "- A multi-model catalog/price list advertising numerous models as the listed price is usually bait\n"
-    "- An accessory, box/manual or unrelated part individually without the wanted product\n"
-    "- Faulty, broken, spoilt, WTB, rental, or upgrade/repair services\n"
-    "- A misleading bundle/price placeholder.\n"
-    "Give a concise 1-sentence reason"
+    "Strictly evaluate whether a Carousell Singapore tech listing matches the buyer's Search query and budget.\n"
+    "Check every rule in order:\n"
+    "1. Model/SKU: Must clearly offer the exact requested tech product and model "
+    "(including suffixes, generation, or specs in Search query, e.g., X/G/Ti/Super/Pro/GB/TB). "
+    "Reject older, lower-tier, different variant, or unclear model.\n"
+    "2. Working unit: Must sell the working main device/component itself. "
+    "Reject accessories/parts alone (cables, chargers, cases, boxes, manuals, coolers, fans, brackets, adapters), "
+    "faulty/spoilt/dead/artifacting/untested/bent-pins/for-parts, WTB, rental, trade-in/trade-only, "
+    "deposit, pre-order/PO, or repair/upgrade/modding/installation services.\n"
+    "3. Price: Reject bait/placeholder prices (e.g., $1, $123, $9999), 'PM for price', or 'offer'. "
+    "If min_price or max_price is set, the item's actual price must be known and within [min_price, max_price].\n"
+    "4. Price lists / bundles: Reject PC-shop catalogs, multi-model/SKU ads, or full-PC/combo bundles "
+    "unless the exact requested model is explicitly priced on its own within budget without required add-ons.\n"
+    "5. Conflict/doubt: If title, url slug, price, and description conflict or SKU/condition is unclear, set match=false.\n\n"
+    "Set match=true ONLY if all checks pass; otherwise match=false.\n"
+    "Set reason to one short sentence (under 20 words) naming the decisive fact."
 )
+
 
 SCHEMA = {
     "type": "object",
@@ -23,7 +33,9 @@ SCHEMA = {
 }
 
 
-def evaluate_listing(search: dict, listing: dict, client: Client) -> tuple[bool, str]:
+def evaluate_listing(
+    search: Search, listing: dict, client: Client, model: str = "qwen3:1.7b"
+) -> tuple[bool, str]:
     """
     search: dict of {search: string, max_price: float, min_price: float}
     listing: listing from scraper.fetch_listings
@@ -34,9 +46,9 @@ def evaluate_listing(search: dict, listing: dict, client: Client) -> tuple[bool,
     price = f"S${listing['price']:.2f}" if listing["price"] is not None else "unknown"
 
     parts = [
-        f"Search query: {search['search']}",
-        f"max_price: {search['max_price']}",
-        f"min_price: {search['min_price']}",
+        f"Search query: {search.keyword}",
+        f"max_price: {search.max_price}",
+        f"min_price: {search.min_price}",
         f"listing title: {listing['title']}",
         f"url slug: {listing.get('slug_text', '')}",
         f"price: {price}",
@@ -49,44 +61,72 @@ def evaluate_listing(search: dict, listing: dict, client: Client) -> tuple[bool,
 
     print(f"Evaluating listing {listing['title']}")
 
-    response = llm.llm_json(
+    response = llm.llm_stream(
         client,
         "\n".join(parts),
         system=SYSTEM_PROMPT,
         schema=SCHEMA,
-        model="qwen3.5:4b",  # tweak
+        model="qwen3:0.6b",  # tweak
+        temperature=0.0,
+        stream_thinking=True,
+        think=True,
+        log_response=True,
         notify_user=False,
     )
-    return bool(response.get("match", True)), str(response.get("reason", "")).strip()
+
+    if not isinstance(response, dict):
+        return False, "could not parse llm output as json"
+
+    return bool(response.get("match", False)), str(response.get("reason", "")).strip()
+
+
+def filter_listings(
+    search: Search, listings: list[dict], client: Client, model: str = "qwen3:1.7b"
+) -> list[dict]:
+    """
+    search: dict {'search': str, 'max_price': float, 'min_price': float}
+    """
+    print("Filtering listings")
+    res = listings
+    for listing in res:
+        listing["matches"][0], listing["matches"][1] = evaluate_listing(
+            search=search, listing=listing, client=client, model=model
+        )
+
+    matches = [listing for listing in res if listing["matches"][0]]
+
+    print(f"\n{len(matches)}/{len(listings)} matched\n")
+    for listing in matches:
+        scraper.display_listing(listing)
+        print(f"reason      : {listing['matches'][1]}")
+        print()
+
+    return res
 
 
 def main():
-    search = {"search": "ryzen 5 5600x", "max_price": 200.0, "min_price": 20.0}
+    search = Search(keyword="ryzen 5 5600x", max_price=100.0, min_price=80.0)
     client = llm.start_client()
 
     print("Initialized ollama client")
     print("Scraping...")
 
     listings, blocked = scraper.fetch_listings(
-        search["search"], search["min_price"], search["max_price"]
+        search.keyword, search.min_price, search.max_price
     )
 
     if blocked:
-        print("blocked")
+        print("Blocked")
         return
 
-    print("Got listings")
+    listings = filter_listings(search, listings, client)
 
-    for listing in listings:
-        match, reason = evaluate_listing(
-            search,
-            listing,
-            client,
-        )
-
-        scraper.display_listing(listing)
-        print(f"match : {match}")
-        print(f"reason: {reason}")
+    for l in listings:
+        print(f"title   : {l['title']}")
+        print(f"url     : {l['url']}")
+        print(f"match   : {l['matches'][0]}")
+        print(f"reason  : {l['matches'][1]}")
+        print()
 
 
 if __name__ == "__main__":
